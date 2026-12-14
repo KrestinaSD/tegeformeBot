@@ -32,7 +32,7 @@ ADMIN_ID = int(os.getenv("ADMIN_ID", "1120524913"))
 DB_PATH = os.getenv("DB_PATH", str(Path(__file__).with_name("tasks.db")))
 
 # !!! ЗАМЕНИТЕ НА ВАШ URL, ГДЕ РАЗМЕЩЕН index.html !!!
-WEB_APP_URL = os.getenv("WEB_APP_URL", "https://yourdomain.github.io/sandbox/index.html")
+WEB_APP_URL = os.getenv("WEB_APP_URL", "https://krestinasd.github.io/sandbox/index.html")
 
 RUN_TIMEOUT = 5
 MAX_OUTPUT_BYTES = 20_000
