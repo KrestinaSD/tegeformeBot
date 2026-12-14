@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import html
+import json
 import logging
 import os
 import re
 import sqlite3
 import sys
 import tempfile
-import urllib.parse
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,7 +21,16 @@ from aiogram.enums import ParseMode
 from aiogram.filters import BaseFilter, Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, User, WebAppInfo
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    Message,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+    User,
+    WebAppInfo,
+)
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 # ======================================================================
@@ -31,8 +41,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "8859902505:AAFyWVwFWlNbZI-dCY3gRwfUF4mnE1Re3
 ADMIN_ID = int(os.getenv("ADMIN_ID", "1120524913"))
 DB_PATH = os.getenv("DB_PATH", str(Path(__file__).with_name("tasks.db")))
 
-# !!! ЗАМЕНИТЕ НА ВАШ URL, ГДЕ РАЗМЕЩЕН index.html !!!
-WEB_APP_URL = os.getenv("WEB_APP_URL", "https://krestinasd.github.io/sandbox/index.html")
+WEB_APP_URL = os.getenv("WEB_APP_URL", "https://krestinasd.github.io/sandbox/")
 
 RUN_TIMEOUT = 5
 MAX_OUTPUT_BYTES = 20_000
@@ -285,13 +294,12 @@ def normalize(text: str) -> str:
 
 
 def extract_code(text: str) -> str:
-    # Заменяем умные кавычки и тире с мобильных клавиатур
-    for q in ['«', '»', '“', '”', '„', '`']:
-        text = text.replace(q, '"')
-    text = text.replace('—', '-')
-
     match = re.search(r"```(?:python|py)?[ \t]*\n(.*?)```", text, re.S | re.I)
-    return (match.group(1) if match else text).strip("\n")
+    code = (match.group(1) if match else text).strip("\n")
+    for q in ["«", "»", "“", "”", "„"]:
+        code = code.replace(q, '"')
+    code = code.replace("‘", "'").replace("’", "'").replace("—", "-")
+    return code
 
 
 def short(text: str, limit: int = 800) -> str:
@@ -406,7 +414,7 @@ async def send_tasks_list(message: Message, user: User) -> None:
     save_user(user)
     tasks = get_tasks()
     if not tasks:
-        await message.answer("Пока нет ни одной задачи. Загляни позже 🙂")
+        await message.answer("Пока нет ни одной задачи. Загляни позже 🙂", reply_markup=ReplyKeyboardRemove())
         return
     text, kb = tasks_overview(tasks, get_progress(user.id))
     await message.answer(text, reply_markup=kb)
@@ -470,13 +478,13 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
     text = "👋 Привет! Я задачник по программированию.\n\n/tasks — список задач\n/theory — краткая теория\n/cancel — отмена"
     if message.from_user.id == ADMIN_ID:
         text += "\n/admin — панель преподавателя"
-    await message.answer(text)
+    await message.answer(text, reply_markup=ReplyKeyboardRemove())
 
 
 @common_router.message(Command("cancel"))
 async def cmd_cancel(message: Message, state: FSMContext) -> None:
     await state.clear()
-    await message.answer("Действие отменено.")
+    await message.answer("Действие отменено.", reply_markup=ReplyKeyboardRemove())
 
 
 @common_router.message(Command("tasks"))
@@ -675,20 +683,43 @@ INPUT_PROMPT = (
 )
 
 
+def _b64url(text: str) -> str:
+    return base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def build_sandbox_url(task: sqlite3.Row) -> str:
+    """Компактный URL (всегда <= 480 символов), безопасный для любых символов и кириллицы."""
+    title_enc = _b64url(f"#{task['id']} {task['title'][:50]}")
+    base = f"{WEB_APP_URL}?id={task['id']}&t={title_enc}"
+
+    desc = task["description"].strip()
+    for limit in (220, 180, 140, 100, 60):
+        chunk = desc if len(desc) <= limit else desc[:limit].rstrip() + "…"
+        url = f"{base}&d={_b64url(chunk)}"
+        if len(url) <= 480:
+            return url
+    return base
+
+
+def sandbox_reply_kb(task: sqlite3.Row) -> ReplyKeyboardMarkup:
+    """Нижняя кнопка клавиатуры — только с неё Telegram разрешает WebApp.sendData()."""
+    return ReplyKeyboardMarkup(
+        keyboard=[[
+            KeyboardButton(
+                text=f"💻 Открыть редактор (задача #{task['id']})",
+                web_app=WebAppInfo(url=build_sandbox_url(task)),
+            )
+        ]],
+        resize_keyboard=True,
+    )
+
+
 def task_actions_kb(task: sqlite3.Row) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-
-    # Кодируем параметры для Web App URL
-    encoded_title = urllib.parse.quote(f"#{task['id']} {task['title']}")
-    encoded_desc = urllib.parse.quote(task['description'][:200] + ("..." if len(task['description']) > 200 else ""))
-    app_url = f"{WEB_APP_URL}?task_id={task['id']}&title={encoded_title}&desc={encoded_desc}"
-
-    # Кнопка открытия песочницы IDLE
-    kb.button(text="💻 Открыть Python Sandbox IDLE", web_app=WebAppInfo(url=app_url))
     kb.button(text="🧪 Пробный запуск (в чате)", callback_data=f"try:{task['id']}")
     kb.button(text="📖 Теория", callback_data="th:new")
     kb.button(text="📋 К списку задач", callback_data="tasks:list")
-    kb.adjust(1, 2, 1)
+    kb.adjust(1, 2)
     return kb.as_markup()
 
 
@@ -704,14 +735,10 @@ def trial_kb(has_input: bool) -> InlineKeyboardMarkup:
 
 def after_fail_kb(task: sqlite3.Row) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    encoded_title = urllib.parse.quote(f"#{task['id']} {task['title']}")
-    encoded_desc = urllib.parse.quote(task['description'][:200] + ("..." if len(task['description']) > 200 else ""))
-    app_url = f"{WEB_APP_URL}?task_id={task['id']}&title={encoded_title}&desc={encoded_desc}"
-
-    kb.button(text="💻 Открыть Python Sandbox IDLE", web_app=WebAppInfo(url=app_url))
     kb.button(text="🧪 Потренироваться в чате", callback_data=f"try:{task['id']}")
+    kb.button(text="📖 Теория", callback_data="th:new")
     kb.button(text="📋 К списку задач", callback_data="tasks:list")
-    kb.adjust(1, 2)
+    kb.adjust(2, 1)
     return kb.as_markup()
 
 
@@ -767,12 +794,13 @@ async def submit_solution(message: Message, user: User, task: sqlite3.Row, code:
     if solved:
         await state.clear()
         await wait.edit_text(f"{report}\n\n🎉 Попыток на эту задачу: {attempts}", reply_markup=after_success_kb())
+        await message.answer("Можешь выбрать следующую задачу: /tasks", reply_markup=ReplyKeyboardRemove())
     else:
         await state.set_state(Solving.waiting_code)
         await state.update_data(task_id=task["id"])
         await wait.edit_text(
             f"{report}\n\n📝 Попытка №{attempts} записана. Ошибаться — это нормально!\n"
-            "Исправь код и пришли ещё раз 💪",
+            "Нажми кнопку редактора внизу экрана (твой код там сохранился) или пришли исправленный код сюда 💪",
             reply_markup=after_fail_kb(task),
         )
 
@@ -795,7 +823,7 @@ async def choose_task(cb: CallbackQuery, state: FSMContext) -> None:
     if not task:
         await cb.answer("Эта задача уже удалена", show_alert=True)
         return
-    await state.clear()
+    await state.set_state(Solving.waiting_code)
     await state.update_data(task_id=task["id"])
 
     p = get_progress(cb.from_user.id).get(task["id"])
@@ -805,31 +833,50 @@ async def choose_task(cb: CallbackQuery, state: FSMContext) -> None:
     elif p is not None and p["attempts"]:
         note = f"\n\n🔸 Попыток уже: {p['attempts']}. Ты на правильном пути!"
 
+    await cb.message.answer(format_task(task) + note, reply_markup=task_actions_kb(task))
     await cb.message.answer(
-        format_task(task) + note
-        + "\n\n👇 Нажми на кнопку ниже, чтобы открыть песочницу IDLE с автоотступами и написать решение:",
-        reply_markup=task_actions_kb(task),
+        "👇 Нажми кнопку <b>«Открыть редактор»</b> внизу экрана — там есть автоотступы и подсветка кода.\n"
+        "Или просто пришли код обычным сообщением.",
+        reply_markup=sandbox_reply_kb(task),
     )
     await cb.answer()
 
 
-# Хэндлер для получения кода из Web App
+# Приём кода из Web App (редактора)
 @user_router.message(F.web_app_data)
 async def handle_web_app_data(message: Message, state: FSMContext) -> None:
-    code = extract_code(message.web_app_data.data)
-    data = await state.get_data()
-    task_id = data.get("task_id")
+    raw = message.web_app_data.data
+    task_id = (await state.get_data()).get("task_id")
+
+    try:
+        parsed = json.loads(raw)
+        code = extract_code(parsed["code"])
+        if parsed.get("task_id"):
+            task_id = int(parsed["task_id"])
+    except Exception:
+        code = extract_code(raw)
 
     if not task_id:
-        await message.answer("Ошибка: сессия истекла. Пожалуйста, выберите задачу заново: /tasks")
+        await message.answer("Не удалось определить задачу. Выбери её заново: /tasks", reply_markup=ReplyKeyboardRemove())
         return
 
     task = get_task(task_id)
     if not task:
-        await message.answer("Задача не найдена или была удалена.")
+        await message.answer("Задача не найдена или была удалена.", reply_markup=ReplyKeyboardRemove())
         return
 
     await submit_solution(message, message.from_user, task, code, state)
+
+
+@user_router.message(Solving.waiting_code, F.text, ~F.text.startswith("/"))
+async def receive_code(message: Message, state: FSMContext) -> None:
+    task_id = (await state.get_data()).get("task_id")
+    task = get_task(task_id) if task_id else None
+    if not task:
+        await state.clear()
+        await message.answer("Эта задача была удалена. Выбери другую: /tasks", reply_markup=ReplyKeyboardRemove())
+        return
+    await submit_solution(message, message.from_user, task, extract_code(message.text), state)
 
 
 @user_router.callback_query(F.data.startswith("try:"))
