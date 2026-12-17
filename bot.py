@@ -370,11 +370,10 @@ def tasks_kb(tasks: list[sqlite3.Row], prefix: str, back: str | None = None) -> 
 
 def format_task(task: sqlite3.Row, admin: bool = False) -> str:
     text = f"<b>#{task['id']} {html.escape(task['title'])}</b>\n\n{html.escape(short(task['description'], 2000))}"
-    if admin:
-        text += (
-            f"\n\n<b>Тестовый ввод:</b>\n{pre(task['test_input'])}"
-            f"<b>Ожидаемый вывод:</b>\n{pre(task['test_output'])}"
-        )
+    text += (
+        f"\n\n<b>Входные данные:</b>\n{pre(task['test_input'])}"
+        f"<b>Выходные данные:</b>\n{pre(task['test_output'])}"
+    )
     return text
 
 
